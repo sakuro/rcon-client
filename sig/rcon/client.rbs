@@ -13,6 +13,14 @@ module RCon
 
     DEFAULT_PORT: Integer
 
+    class Session
+      attr_reader connection: Connection
+      attr_reader requests: PendingRequests
+      attr_reader reader_thread: Thread
+
+      def initialize: (connection: Connection, requests: PendingRequests, reader_thread: Thread) -> void
+    end
+
     def initialize: (String host, ?Integer port, password: String, ?sentinel_command: String) -> void
     def self.open: (String host, ?Integer port, password: String, ?sentinel_command: String) -> Client
                  | (String host, ?Integer port, password: String, ?sentinel_command: String) { (Client) -> void } -> void
@@ -24,8 +32,8 @@ module RCon
     private
 
     def next_id: () -> Integer
-    def authenticate: () -> void
-    def reader_loop: (Connection connection) -> void
-    def dispatch: (Packet packet) -> void
+    def authenticate: (Connection connection) -> void
+    def reader_loop: (Connection connection, PendingRequests requests) -> void
+    def dispatch: (Packet packet, PendingRequests requests) -> void
   end
 end

@@ -19,6 +19,9 @@ module RCon
     DEFAULT_PORT = 27015
     public_constant :DEFAULT_PORT
 
+    Session = Data.define(:connection, :requests, :reader_thread)
+    private_constant :Session
+
     # Opens a connection, authenticates, and optionally yields the client.
     #
     # @param host [String]
@@ -44,10 +47,7 @@ module RCon
       @password = password
       @sentinel_command = sentinel_command
       @id_counter = Concurrent::AtomicFixnum.new(0)
-      @connection = nil
-      @reader_thread = nil
-      @pending = Concurrent::Map.new
-      @closing = false
+      @session = nil
     end
 
     # Establishes a TCP connection and authenticates.
@@ -56,15 +56,15 @@ module RCon
     # @raise [ConnectionError]
     # @raise [AuthenticationError]
     def connect
-      @closing = false
-      @connection = Connection.new(@host, @port).open
-      authenticate
-      # Passed as an argument because close may clear @connection before the thread starts.
-      @reader_thread = Thread.new(@connection) {|connection| reader_loop(connection) }
+      connection = Connection.new(@host, @port).open
+      authenticate(connection)
+      requests = PendingRequests.new
+      # Passed as arguments because close may clear @session before the thread starts.
+      reader_thread = Thread.new(connection, requests) {|*args| reader_loop(*args) }
+      @session = Session.new(connection:, requests:, reader_thread:)
       self
     rescue
-      @connection&.close
-      @connection = nil
+      connection&.close
       raise
     end
 
@@ -73,40 +73,43 @@ module RCon
     # @param command [String]
     # @return [String]
     # @raise [Error] if body exceeds 511 bytes
+    # @raise [ConnectionError] if not connected, or the connection is lost before the response
     def execute(command)
+      session = @session
+      raise ConnectionError, "not connected" unless session
+
       cmd_id = next_id
       sentinel_id = next_id
-      future = Concurrent::Promises.resolvable_future
-      @pending[cmd_id] = [[], future]
-      @pending[sentinel_id] = cmd_id
+      future = session.requests.register(cmd_id, sentinel_id)
 
-      @connection.send_packet(Packet.new(id: cmd_id, type: PacketType::EXECCOMMAND, body: command))
-      @connection.send_packet(Packet.new(id: sentinel_id, type: PacketType::EXECCOMMAND, body: @sentinel_command))
+      session.connection.send_packet(Packet.new(id: cmd_id, type: PacketType::EXECCOMMAND, body: command))
+      session.connection.send_packet(Packet.new(id: sentinel_id, type: PacketType::EXECCOMMAND, body: @sentinel_command))
 
       future.value!
     end
 
     # Closes the connection.
     def close
-      @closing = true
-      @connection&.close
-      @connection = nil
-      @reader_thread&.join
-      @reader_thread = nil
+      session = @session
+      return unless session
+
+      @session = nil
+      session.connection.close
+      session.reader_thread.join
     end
 
     # @return [Boolean]
-    def connected? = !@connection.nil?
+    def connected? = !@session.nil?
 
     private def next_id = @id_counter.increment
 
-    private def authenticate
+    private def authenticate(connection)
       auth_id = next_id
-      @connection.send_packet(Packet.new(id: auth_id, type: PacketType::AUTH, body: @password))
+      connection.send_packet(Packet.new(id: auth_id, type: PacketType::AUTH, body: @password))
       # Standard RCON sends an empty RESPONSE_VALUE before AUTH_RESPONSE; some
       # implementations (e.g. Factorio) omit it and send AUTH_RESPONSE directly.
       loop do
-        response = @connection.receive_packet
+        response = connection.receive_packet
         next if response.type == PacketType::RESPONSE_VALUE
         raise AuthenticationError, "authentication failed" if response.id == -1
 
@@ -114,35 +117,17 @@ module RCon
       end
     end
 
-    private def reader_loop(connection)
-      loop { dispatch(connection.receive_packet) }
+    private def reader_loop(connection, requests)
+      loop { dispatch(connection.receive_packet, requests) }
     rescue ConnectionError, IOError => e
-      return if @closing
-
       error = ConnectionError.new(e.message)
-      @pending.each_pair do |_id, entry|
-        next if entry.is_a?(Integer)
-
-        _, future = entry
-        future.reject(error)
-      end
-      @pending.clear
+    ensure
+      # However the thread ends, nothing can resolve the waiting requests afterwards.
+      requests.fail_all(error || ConnectionError.new("connection closed"))
     end
 
-    private def dispatch(packet)
-      return unless packet.type == PacketType::RESPONSE_VALUE
-
-      entry = @pending[packet.id]
-      return unless entry
-
-      if entry.is_a?(Integer)
-        cmd_id = entry
-        parts, future = @pending.delete(cmd_id)
-        @pending.delete(packet.id)
-        future.fulfill(parts.join)
-      else
-        entry[0] << packet.body
-      end
+    private def dispatch(packet, requests)
+      requests.receive(packet.id, packet.body) if packet.type == PacketType::RESPONSE_VALUE
     end
   end
 end
