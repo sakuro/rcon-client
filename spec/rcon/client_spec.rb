@@ -56,6 +56,7 @@ class FakeRCONServer
 
   private def handle_client(socket)
     auth = read_packet(socket)
+    return unless auth
     return sleep if @mute_auth
 
     write_packet(socket, RCon::Client::Packet.new(id: auth.id, type: RCon::Client::PacketType::RESPONSE_VALUE, body: ""))
