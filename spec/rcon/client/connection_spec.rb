@@ -27,6 +27,58 @@ RSpec.describe RCon::Client::Connection do
     end
   end
 
+  describe "#open with a timeout" do
+    let(:packet) { RCon::Client::Packet.new(id: 1, type: 2, body: "x" * 511) }
+    let(:connection) { RCon::Client::Connection.new("127.0.0.1", port) }
+
+    after { connection.close }
+
+    it "raises TimeoutError when the TCP connection is not established in time" do
+      # Created before the stub, which TCPServer would otherwise inherit
+      connection
+      allow(TCPSocket).to receive(:new).and_raise(IO::TimeoutError)
+      expect { connection.open(timeout: 0.1) }.to raise_error(RCon::Client::TimeoutError)
+    end
+
+    it "raises TimeoutError when a read in the block stays blocked" do
+      expect { connection.open(timeout: 0.1, &:receive_packet) }.to raise_error(RCon::Client::TimeoutError)
+    end
+
+    it "raises TimeoutError when a write in the block stays blocked" do
+      # The server never reads, so the send buffer fills up. The timeout is long enough
+      # to fill it, so that the deadline expires inside a write rather than between two.
+      expect {
+        connection.open(timeout: 0.5) {|opening| loop { opening.send_packet(packet) } }
+      }.to raise_error(RCon::Client::TimeoutError)
+    end
+
+    it "raises TimeoutError when the time is already used up" do
+      expect {
+        connection.open(timeout: 0.1) do |opening|
+          sleep 0.15
+          opening.send_packet(packet)
+        end
+      }.to raise_error(RCon::Client::TimeoutError, "connect timed out")
+    end
+
+    it "closes the connection when the block raises" do
+      expect { connection.open { raise ArgumentError, "boom" } }.to raise_error(ArgumentError)
+      expect { connection.send_packet(packet) }.to raise_error(RCon::Client::ConnectionError)
+    end
+
+    it "removes the limit once it returns" do
+      connection.open(timeout: 0.1)
+      socket = tcp_server.accept
+      writer = Thread.new do
+        sleep 0.2
+        socket.write(packet.encode)
+      end
+      expect(connection.receive_packet.id).to eq(1)
+      writer.join
+      socket.close
+    end
+  end
+
   describe "#close" do
     it "is a no-op when not opened" do
       connection = RCon::Client::Connection.new("127.0.0.1", port)

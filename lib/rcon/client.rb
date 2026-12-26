@@ -10,6 +10,7 @@ module RCon
     class Error < StandardError; end
     class AuthenticationError < Error; end
     class ConnectionError < Error; end
+    class TimeoutError < Error; end
 
     loader = Zeitwerk::Loader.new
     loader.push_dir("#{__dir__}/client", namespace: self)
@@ -19,6 +20,9 @@ module RCon
     DEFAULT_PORT = 27015
     public_constant :DEFAULT_PORT
 
+    DEFAULT_TIMEOUT = 10
+    public_constant :DEFAULT_TIMEOUT
+
     Session = Data.define(:connection, :requests, :reader_thread)
     private_constant :Session
 
@@ -27,10 +31,11 @@ module RCon
     # @param host [String]
     # @param port [Integer]
     # @param password [String]
+    # @param timeout [Numeric, nil] see {#initialize}
     # @yieldparam client [RCon::Client]
     # @return [RCon::Client]
-    def self.open(host, port=DEFAULT_PORT, password:, sentinel_command: "")
-      client = new(host, port, password:, sentinel_command:)
+    def self.open(host, port=DEFAULT_PORT, password:, sentinel_command: "", timeout: DEFAULT_TIMEOUT)
+      client = new(host, port, password:, sentinel_command:, timeout:)
       client.connect
       return client unless block_given?
 
@@ -41,11 +46,14 @@ module RCon
       end
     end
 
-    def initialize(host, port=DEFAULT_PORT, password:, sentinel_command: "")
+    # @param timeout [Numeric, nil] seconds allowed for #connect as a whole, and for each
+    #   response awaited by #execute. nil waits indefinitely.
+    def initialize(host, port=DEFAULT_PORT, password:, sentinel_command: "", timeout: DEFAULT_TIMEOUT)
       @host = host
       @port = port
       @password = password
       @sentinel_command = sentinel_command
+      @timeout = timeout
       @id_counter = Concurrent::AtomicFixnum.new(0)
       @session = nil
     end
@@ -55,17 +63,14 @@ module RCon
     # @return [self]
     # @raise [ConnectionError]
     # @raise [AuthenticationError]
+    # @raise [TimeoutError]
     def connect
-      connection = Connection.new(@host, @port).open
-      authenticate(connection)
+      connection = Connection.new(@host, @port).open(timeout: @timeout) {|opening| authenticate(opening) }
       requests = PendingRequests.new
       # Passed as arguments because close may clear @session before the thread starts.
       reader_thread = Thread.new(connection, requests) {|*args| reader_loop(*args) }
       @session = Session.new(connection:, requests:, reader_thread:)
       self
-    rescue
-      connection&.close
-      raise
     end
 
     # Sends a command and returns the server response.
@@ -74,6 +79,7 @@ module RCon
     # @return [String]
     # @raise [Error] if body exceeds 511 bytes
     # @raise [ConnectionError] if not connected, or the connection is lost before the response
+    # @raise [TimeoutError] if the response does not arrive in time; the connection stays open
     def execute(command)
       session = @session
       raise ConnectionError, "not connected" unless session
@@ -84,6 +90,11 @@ module RCon
 
       session.connection.send_packet(Packet.new(id: cmd_id, type: PacketType::EXECCOMMAND, body: command))
       session.connection.send_packet(Packet.new(id: sentinel_id, type: PacketType::EXECCOMMAND, body: @sentinel_command))
+
+      unless future.wait(@timeout)
+        session.requests.discard(cmd_id)
+        raise TimeoutError, "no response within #{@timeout} seconds"
+      end
 
       future.value!
     end
