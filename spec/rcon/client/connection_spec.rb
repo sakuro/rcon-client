@@ -60,6 +60,27 @@ RSpec.describe RCon::Client::Connection do
       connection.close
     end
 
+    it "raises ConnectionError when sending after the server has reset the connection" do
+      connection = RCon::Client::Connection.new("127.0.0.1", port).open
+      socket = tcp_server.accept
+      # SO_LINGER=0 makes close send RST instead of FIN
+      socket.setsockopt(Socket::SOL_SOCKET, Socket::SO_LINGER, [1, 0].pack("ii"))
+      socket.close
+      sleep 0.05
+
+      packet = RCon::Client::Packet.new(id: 1, type: 2, body: "")
+      expect { connection.send_packet(packet) }.to raise_error(RCon::Client::ConnectionError)
+      connection.close
+    end
+
+    it "raises ConnectionError when sending on a closed connection" do
+      connection = RCon::Client::Connection.new("127.0.0.1", port).open
+      connection.close
+
+      packet = RCon::Client::Packet.new(id: 1, type: 2, body: "")
+      expect { connection.send_packet(packet) }.to raise_error(RCon::Client::ConnectionError)
+    end
+
     it "round-trips a packet through a loopback server" do
       thread = Thread.new do
         socket = tcp_server.accept

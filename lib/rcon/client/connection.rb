@@ -29,8 +29,11 @@ module RCon
       end
 
       # @param packet [Packet]
+      # @raise [ConnectionError] if the packet cannot be written
       def send_packet(packet)
         @write_mutex.synchronize { @socket.write(packet.encode) }
+      rescue IOError, SystemCallError => e
+        raise ConnectionError, e.message
       end
 
       # @return [Packet]

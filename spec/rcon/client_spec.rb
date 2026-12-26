@@ -212,6 +212,20 @@ RSpec.describe RCon::Client do
       client = RCon::Client.new("127.0.0.1", fake_server.port, password:)
       expect { client.close }.not_to raise_error
     end
+
+    context "when the reader thread has not started running yet" do
+      it "does not raise" do
+        client = RCon::Client.new("127.0.0.1", fake_server.port, password:)
+        allow(Thread).to receive(:new).and_wrap_original do |original, *args, &block|
+          original.call(*args) do |*thread_args|
+            sleep 0.05
+            block.call(*thread_args)
+          end
+        end
+        client.connect
+        expect { client.close }.not_to raise_error
+      end
+    end
   end
 
   describe "#connected?" do
