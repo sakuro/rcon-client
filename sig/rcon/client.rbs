@@ -25,7 +25,7 @@ module RCon
 
     def next_id: () -> Integer
     def authenticate: () -> void
-    def reader_loop: () -> void
+    def reader_loop: (Connection connection) -> void
     def dispatch: (Packet packet) -> void
   end
 end

@@ -59,7 +59,8 @@ module RCon
       @closing = false
       @connection = Connection.new(@host, @port).open
       authenticate
-      @reader_thread = Thread.new { reader_loop }
+      # Passed as an argument because close may clear @connection before the thread starts.
+      @reader_thread = Thread.new(@connection) {|connection| reader_loop(connection) }
       self
     rescue
       @connection&.close
@@ -113,8 +114,8 @@ module RCon
       end
     end
 
-    private def reader_loop
-      loop { dispatch(@connection.receive_packet) }
+    private def reader_loop(connection)
+      loop { dispatch(connection.receive_packet) }
     rescue ConnectionError, IOError => e
       return if @closing
 
