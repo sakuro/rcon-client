@@ -1,0 +1,18 @@
+module RCon
+  class Client
+    class PendingRequests
+      class Request
+        attr_reader sentinel_id: Integer
+        attr_reader parts: Array[String]
+        attr_reader future: untyped
+
+        def initialize: (sentinel_id: Integer, parts: Array[String], future: untyped) -> void
+      end
+
+      def initialize: () -> void
+      def register: (Integer command_id, Integer sentinel_id) -> untyped
+      def receive: (Integer id, String body) -> void
+      def fail_all: (ConnectionError error) -> void
+    end
+  end
+end

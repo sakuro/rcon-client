@@ -8,17 +8,21 @@ require "socket"
 #                    the `next unless type == RESPONSE_VALUE` branch.
 # inject_stale:      send a RESPONSE_VALUE with an unrelated id before the real
 #                    response to exercise the `if response.id == cmd_id` branch.
+# half_close:        send FIN after auth but keep reading, so client writes still succeed.
+# commands:          Queue that receives each command body; no response is sent.
 class FakeRCONServer
   LINGER_RST = [1, 0].pack("ii").freeze
   private_constant :LINGER_RST
 
-  def initialize(password:, responses: {}, inject_unexpected: false, inject_stale: false, disconnect_on_command: false)
+  def initialize(password:, responses: {}, inject_unexpected: false, inject_stale: false, disconnect_on_command: false, half_close: false, commands: nil)
     @server = TCPServer.new("127.0.0.1", 0)
     @password = password
     @responses = responses
     @inject_unexpected = inject_unexpected
     @inject_stale = inject_stale
     @disconnect_on_command = disconnect_on_command
+    @half_close = half_close
+    @commands = commands
     @client_socket = nil
     @thread = nil
   end
@@ -52,6 +56,7 @@ class FakeRCONServer
 
     if auth.body.b == @password.b
       write_packet(socket, RCon::Client::Packet.new(id: auth.id, type: 2, body: ""))
+      socket.close_write if @half_close
       handle_commands(socket)
     else
       write_packet(socket, RCon::Client::Packet.new(id: -1, type: 2, body: ""))
@@ -62,6 +67,12 @@ class FakeRCONServer
     loop do
       packet = read_packet(socket)
       return unless packet
+      next if @half_close
+
+      if @commands
+        @commands << packet.body
+        next
+      end
 
       if @disconnect_on_command
         # SO_LINGER=0 forces RST (not FIN) so the client reliably gets Errno::ECONNRESET
@@ -190,6 +201,51 @@ RSpec.describe RCon::Client do
 
       it "raises ConnectionError" do
         expect { client.execute("anything") }.to raise_error(RCon::Client::ConnectionError)
+      end
+    end
+
+    # Runs execute in a thread so that a hang fails the example instead of blocking the suite.
+    def execute_with_timeout(client)
+      thread = Thread.new do
+        Thread.current.report_on_exception = false
+        client.execute("status")
+      end
+      raise RuntimeError, "execute did not return" unless thread.join(3)
+
+      thread.value
+    ensure
+      thread&.kill
+    end
+
+    context "when the server has already closed the connection" do
+      let(:fake_server) { FakeRCONServer.new(password:, half_close: true).start }
+
+      it "raises ConnectionError" do
+        client
+        sleep 0.05
+        expect { execute_with_timeout(client) }.to raise_error(RCon::Client::ConnectionError)
+      end
+    end
+
+    context "when the client is closed while waiting for a response" do
+      let(:commands) { Thread::Queue.new }
+      let(:fake_server) { FakeRCONServer.new(password:, commands:).start }
+
+      it "raises ConnectionError" do
+        client
+        closer = Thread.new do
+          commands.pop
+          client.close
+        end
+        expect { execute_with_timeout(client) }.to raise_error(RCon::Client::ConnectionError)
+        closer.join
+      end
+    end
+
+    context "when the client has been closed" do
+      it "raises ConnectionError" do
+        client.close
+        expect { client.execute("status") }.to raise_error(RCon::Client::ConnectionError, "not connected")
       end
     end
 
