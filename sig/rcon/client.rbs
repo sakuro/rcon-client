@@ -37,9 +37,7 @@ module RCon
     private
 
     def next_id: () -> Integer
-    def monotonic_now: () -> Float
-    def apply_deadline: (Connection connection, Float? deadline) -> void
-    def authenticate: (Connection connection, Float? deadline) -> void
+    def authenticate: (Connection connection) -> void
     def reader_loop: (Connection connection, PendingRequests requests) -> void
     def dispatch: (Packet packet, PendingRequests requests) -> void
   end

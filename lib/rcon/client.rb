@@ -65,18 +65,12 @@ module RCon
     # @raise [AuthenticationError]
     # @raise [TimeoutError]
     def connect
-      deadline = @timeout && (monotonic_now + @timeout)
-      connection = Connection.new(@host, @port).open(connect_timeout: @timeout)
-      authenticate(connection, deadline)
-      connection.timeout = nil
+      connection = Connection.new(@host, @port).open(timeout: @timeout) {|opening| authenticate(opening) }
       requests = PendingRequests.new
       # Passed as arguments because close may clear @session before the thread starts.
       reader_thread = Thread.new(connection, requests) {|*args| reader_loop(*args) }
       @session = Session.new(connection:, requests:, reader_thread:)
       self
-    rescue
-      connection&.close
-      raise
     end
 
     # Sends a command and returns the server response.
@@ -120,26 +114,12 @@ module RCon
 
     private def next_id = @id_counter.increment
 
-    private def monotonic_now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-
-    # Limits the next socket operation to the time left until the deadline.
-    private def apply_deadline(connection, deadline)
-      return unless deadline
-
-      remaining = deadline - monotonic_now
-      raise TimeoutError, "connect timed out" unless remaining.positive?
-
-      connection.timeout = remaining
-    end
-
-    private def authenticate(connection, deadline)
+    private def authenticate(connection)
       auth_id = next_id
-      apply_deadline(connection, deadline)
       connection.send_packet(Packet.new(id: auth_id, type: PacketType::AUTH, body: @password))
       # Standard RCON sends an empty RESPONSE_VALUE before AUTH_RESPONSE; some
       # implementations (e.g. Factorio) omit it and send AUTH_RESPONSE directly.
       loop do
-        apply_deadline(connection, deadline)
         response = connection.receive_packet
         next if response.type == PacketType::RESPONSE_VALUE
         raise AuthenticationError, "authentication failed" if response.id == -1

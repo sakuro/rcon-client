@@ -161,18 +161,6 @@ RSpec.describe RCon::Client do
       server.stop
     end
 
-    it "raises TimeoutError when the TCP connection uses up the whole timeout" do
-      client = RCon::Client.new("127.0.0.1", fake_server.port, password:, timeout: 0.1)
-      allow(RCon::Client::Connection).to receive(:new).and_wrap_original do |original, *args|
-        original.call(*args).tap do |connection|
-          allow(connection).to receive(:open).and_wrap_original do |open, **options|
-            open.call(**options).tap { sleep 0.15 }
-          end
-        end
-      end
-      expect { client.connect }.to raise_error(RCon::Client::TimeoutError, "connect timed out")
-    end
-
     it "raises ConnectionError when server is not listening" do
       server = TCPServer.new("127.0.0.1", 0)
       port = server.addr[1]

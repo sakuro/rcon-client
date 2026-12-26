@@ -2,11 +2,16 @@ module RCon
   class Client
     class Connection
       def initialize: (String host, Integer port) -> void
-      def open: (?connect_timeout: Numeric?) -> self
-      def timeout=: (Numeric? seconds) -> void
+      def open: (?timeout: Numeric?) ?{ (Connection) -> void } -> self
       def close: () -> void
       def send_packet: (Packet packet) -> void
       def receive_packet: () -> Packet
+
+      private
+
+      def connect_socket: (Numeric? timeout) -> TCPSocket
+      def apply_deadline: () -> void
+      def monotonic_now: () -> Float
     end
   end
 end
