@@ -2,7 +2,11 @@
 
 ### Added
 
-- `timeout:` option for `connect` and `execute`, raising `TimeoutError`. It defaults to 10 seconds; pass `nil` to wait indefinitely.
+- `timeout:` option for `new` and `open`, limiting `connect` and each response wait in `execute`. Exceeding it raises `TimeoutError`.
+
+### Changed
+
+- **`connect` and `execute` now time out after 10 seconds by default** instead of waiting indefinitely. Pass a larger `timeout:` for slow commands, or `timeout: nil` to restore the previous behaviour.
 
 ### Fixed
 
