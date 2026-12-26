@@ -27,6 +27,15 @@ RSpec.describe RCon::Client::Connection do
     end
   end
 
+  describe "#open with a connect timeout" do
+    it "raises TimeoutError when the connection is not established in time" do
+      # Created before the stub, which TCPServer would otherwise inherit
+      connection = RCon::Client::Connection.new("127.0.0.1", port)
+      allow(TCPSocket).to receive(:new).and_raise(IO::TimeoutError)
+      expect { connection.open(connect_timeout: 0.1) }.to raise_error(RCon::Client::TimeoutError)
+    end
+  end
+
   describe "#close" do
     it "is a no-op when not opened" do
       connection = RCon::Client::Connection.new("127.0.0.1", port)
@@ -79,6 +88,17 @@ RSpec.describe RCon::Client::Connection do
 
       packet = RCon::Client::Packet.new(id: 1, type: 2, body: "")
       expect { connection.send_packet(packet) }.to raise_error(RCon::Client::ConnectionError)
+    end
+
+    it "raises TimeoutError when a write stays blocked" do
+      connection = RCon::Client::Connection.new("127.0.0.1", port).open
+      socket = tcp_server.accept # never read, so the send buffer fills up
+      connection.timeout = 0.1
+
+      packet = RCon::Client::Packet.new(id: 1, type: 2, body: "x" * 511)
+      expect { loop { connection.send_packet(packet) } }.to raise_error(RCon::Client::TimeoutError)
+      connection.close
+      socket.close
     end
 
     it "round-trips a packet through a loopback server" do

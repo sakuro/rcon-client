@@ -10,11 +10,13 @@ require "socket"
 #                    response to exercise the `if response.id == cmd_id` branch.
 # half_close:        send FIN after auth but keep reading, so client writes still succeed.
 # commands:          Queue that receives each command body; no response is sent.
+# mute_auth:         read the auth packet and never answer.
+# delays:            seconds to wait before answering a given command.
 class FakeRCONServer
   LINGER_RST = [1, 0].pack("ii").freeze
   private_constant :LINGER_RST
 
-  def initialize(password:, responses: {}, inject_unexpected: false, inject_stale: false, disconnect_on_command: false, half_close: false, commands: nil)
+  def initialize(password:, responses: {}, inject_unexpected: false, inject_stale: false, disconnect_on_command: false, half_close: false, commands: nil, mute_auth: false, delays: {})
     @server = TCPServer.new("127.0.0.1", 0)
     @password = password
     @responses = responses
@@ -23,6 +25,8 @@ class FakeRCONServer
     @disconnect_on_command = disconnect_on_command
     @half_close = half_close
     @commands = commands
+    @mute_auth = mute_auth
+    @delays = delays
     @client_socket = nil
     @thread = nil
   end
@@ -52,6 +56,8 @@ class FakeRCONServer
 
   private def handle_client(socket)
     auth = read_packet(socket)
+    return sleep if @mute_auth
+
     write_packet(socket, RCon::Client::Packet.new(id: auth.id, type: RCon::Client::PacketType::RESPONSE_VALUE, body: ""))
 
     if auth.body.b == @password.b
@@ -85,6 +91,7 @@ class FakeRCONServer
       inject_stale_packet(socket, packet.id) if @inject_stale
 
       command = packet.body.force_encoding("UTF-8")
+      sleep @delays.fetch(command, 0)
       Array(@responses[command]).each do |part|
         write_packet(socket, RCon::Client::Packet.new(id: packet.id, type: RCon::Client::PacketType::RESPONSE_VALUE, body: part))
       end
@@ -138,6 +145,31 @@ RSpec.describe RCon::Client do
     it "raises AuthenticationError on wrong password" do
       client = RCon::Client.new("127.0.0.1", fake_server.port, password: "wrong")
       expect { client.connect }.to raise_error(RCon::Client::AuthenticationError, "authentication failed")
+    end
+
+    it "raises TimeoutError when the server does not answer authentication" do
+      server = FakeRCONServer.new(password:, mute_auth: true).start
+      client = RCon::Client.new("127.0.0.1", server.port, password:, timeout: 0.1)
+      thread = Thread.new do
+        Thread.current.report_on_exception = false
+        client.connect
+      end
+      expect { thread.join(3) || raise(RuntimeError, "connect did not return") }.to raise_error(RCon::Client::TimeoutError)
+      expect(client.connected?).to be(false)
+      thread.kill
+      server.stop
+    end
+
+    it "raises TimeoutError when the TCP connection uses up the whole timeout" do
+      client = RCon::Client.new("127.0.0.1", fake_server.port, password:, timeout: 0.1)
+      allow(RCon::Client::Connection).to receive(:new).and_wrap_original do |original, *args|
+        original.call(*args).tap do |connection|
+          allow(connection).to receive(:open).and_wrap_original do |open, **options|
+            open.call(**options).tap { sleep 0.15 }
+          end
+        end
+      end
+      expect { client.connect }.to raise_error(RCon::Client::TimeoutError, "connect timed out")
     end
 
     it "raises ConnectionError when server is not listening" do
@@ -246,6 +278,35 @@ RSpec.describe RCon::Client do
       it "raises ConnectionError" do
         client.close
         expect { client.execute("status") }.to raise_error(RCon::Client::ConnectionError, "not connected")
+      end
+    end
+
+    context "when the server does not answer in time" do
+      let(:fake_server) { FakeRCONServer.new(password:, commands: Thread::Queue.new).start }
+      let(:client) { RCon::Client.new("127.0.0.1", fake_server.port, password:, timeout: 0.1).tap(&:connect) }
+
+      it "raises TimeoutError and stays connected" do
+        expect { execute_with_timeout(client) }.to raise_error(RCon::Client::TimeoutError)
+        expect(client.connected?).to be(true)
+      end
+    end
+
+    context "when a response arrives after its command has timed out" do
+      let(:fake_server) { FakeRCONServer.new(password:, responses: {"slow" => "late", "status" => "ok"}, delays: {"slow" => 0.3}).start }
+      let(:client) { RCon::Client.new("127.0.0.1", fake_server.port, password:, timeout: 0.1).tap(&:connect) }
+
+      it "does not mix it into the next response" do
+        expect { client.execute("slow") }.to raise_error(RCon::Client::TimeoutError)
+        sleep 0.4
+        expect(client.execute("status")).to eq("ok".b)
+      end
+    end
+
+    context "when the timeout is nil" do
+      let(:client) { RCon::Client.new("127.0.0.1", fake_server.port, password:, timeout: nil).tap(&:connect) }
+
+      it "waits for the response" do
+        expect(client.execute("status")).to eq("hostname: example".b)
       end
     end
 

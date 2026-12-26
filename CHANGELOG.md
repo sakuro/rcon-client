@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- `timeout:` option for `connect` and `execute`, raising `TimeoutError`. It defaults to 10 seconds; pass `nil` to wait indefinitely.
+
 ### Fixed
 
 - `close` no longer raises `NoMethodError` when called before the reader thread has started.

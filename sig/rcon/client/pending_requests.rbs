@@ -12,6 +12,7 @@ module RCon
       def initialize: () -> void
       def register: (Integer command_id, Integer sentinel_id) -> untyped
       def receive: (Integer id, String body) -> void
+      def discard: (Integer command_id) -> void
       def fail_all: (ConnectionError error) -> void
     end
   end

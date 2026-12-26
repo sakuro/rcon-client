@@ -44,6 +44,16 @@ module RCon
         end
       end
 
+      # Forgets a request whose response is no longer awaited.
+      #
+      # @param command_id [Integer]
+      def discard(command_id)
+        @mutex.synchronize do
+          request = @requests.delete(command_id)
+          @command_ids.delete(request.sentinel_id) if request
+        end
+      end
+
       # Rejects all waiting requests, and any registered from now on.
       #
       # @param error [ConnectionError]

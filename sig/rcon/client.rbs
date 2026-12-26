@@ -11,7 +11,12 @@ module RCon
     class ConnectionError < Error
     end
 
+    class TimeoutError < Error
+    end
+
     DEFAULT_PORT: Integer
+
+    DEFAULT_TIMEOUT: Integer
 
     class Session
       attr_reader connection: Connection
@@ -21,9 +26,9 @@ module RCon
       def initialize: (connection: Connection, requests: PendingRequests, reader_thread: Thread) -> void
     end
 
-    def initialize: (String host, ?Integer port, password: String, ?sentinel_command: String) -> void
-    def self.open: (String host, ?Integer port, password: String, ?sentinel_command: String) -> Client
-                 | (String host, ?Integer port, password: String, ?sentinel_command: String) { (Client) -> void } -> void
+    def initialize: (String host, ?Integer port, password: String, ?sentinel_command: String, ?timeout: Numeric?) -> void
+    def self.open: (String host, ?Integer port, password: String, ?sentinel_command: String, ?timeout: Numeric?) -> Client
+                 | (String host, ?Integer port, password: String, ?sentinel_command: String, ?timeout: Numeric?) { (Client) -> void } -> void
     def connect: () -> self
     def execute: (String command) -> String
     def close: () -> void
@@ -32,7 +37,9 @@ module RCon
     private
 
     def next_id: () -> Integer
-    def authenticate: (Connection connection) -> void
+    def monotonic_now: () -> Float
+    def apply_deadline: (Connection connection, Float? deadline) -> void
+    def authenticate: (Connection connection, Float? deadline) -> void
     def reader_loop: (Connection connection, PendingRequests requests) -> void
     def dispatch: (Packet packet, PendingRequests requests) -> void
   end

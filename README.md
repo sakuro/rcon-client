@@ -63,6 +63,18 @@ rescue RCon::Client::ConnectionError => e
   # TCP connection failed
 rescue RCon::Client::AuthenticationError
   # Wrong password
+rescue RCon::Client::TimeoutError
+  # The server did not answer in time
+end
+```
+
+### Timeout
+
+`timeout:` limits `connect` as a whole and each wait for a response in `execute`. It is given in seconds and defaults to 10; `nil` waits indefinitely. The connection stays open when `execute` times out.
+
+```ruby
+RCon::Client.open("127.0.0.1", 27015, password: "secret", timeout: 30) do |client|
+  client.execute("status")
 end
 ```
 
