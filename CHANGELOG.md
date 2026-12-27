@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
 ### Added
 
 - `timeout:` option for `new` and `open`, limiting `connect` and each response wait in `execute`. Exceeding it raises `TimeoutError`.

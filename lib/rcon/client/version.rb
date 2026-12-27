@@ -2,7 +2,7 @@
 
 module RCon
   class Client
-    VERSION = "0.5.0"
+    VERSION = "0.6.0"
     public_constant :VERSION
   end
 end
